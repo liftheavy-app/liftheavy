@@ -108,13 +108,14 @@ async function load() {
 /* ---------- workout data helpers ---------- */
 function todaySession(day, create) {
   let s = S.sessions.find(x => x.day_id === day.id && x.performed_on === today());
-  if (!s && create) { s = { id: uuid(), user_id: user.id, day_id: day.id, day_name: day.name, performed_on: today() }; upsertLocal('sessions', s); }
+  if (!s && create) { s = { id: uuid(), user_id: user.id, day_id: day.id, day_name: day.name, performed_on: today(), started_at: null, finished_at: null }; upsertLocal('sessions', s); }
   return s;
 }
 const logsOf = (sid, exId) => S.set_logs.filter(l => l.session_id === sid && l.exercise_id === exId);
 const logFor = (sid, exId, n) => S.set_logs.find(l => l.session_id === sid && l.exercise_id === exId && l.set_number === n);
 function setEntry(day, ex, n, patch) {
-  const s = todaySession(day, true);
+  let s = todaySession(day, true);
+  if (!s.started_at) { s = { ...s, started_at: new Date().toISOString() }; upsertLocal('sessions', s); renderWorkoutBar(day); }
   const cur = logFor(s.id, ex.id, n) || { id: uuid(), user_id: user.id, session_id: s.id, exercise_id: ex.id, exercise_name: ex.name, set_number: n, weight: null, reps: null, done: false };
   const row = { ...cur, ...patch, exercise_name: ex.name, updated_at: new Date().toISOString() };
   upsertLocal('set_logs', row);
@@ -149,6 +150,80 @@ function pastFor(ex, skipSid) {
 }
 const setTxt = l => l.weight == null ? `${l.reps} reps` : `${l.weight}×${l.reps ?? '?'}`;
 
+/* ---------- workout start, finish and accomplishments ---------- */
+const fmtNum = n => Number(n).toLocaleString(undefined, { maximumFractionDigits: 1 });
+const fmtDur = ms => { const m = Math.max(1, Math.round(ms / 60000)); return m < 60 ? m + ' min' : Math.floor(m / 60) + ' h ' + (m % 60) + ' min'; };
+const clock = ms => { const t = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60); return (h ? h + ':' + pad(m) : m) + ':' + pad(t % 60); };
+const volume = L => L.reduce((t, l) => t + (Number(l.weight) || 0) * (Number(l.reps) || 0), 0);
+function startWorkout(day) {
+  const s = todaySession(day, true);
+  if (!s.started_at || s.finished_at) upsertLocal('sessions', { ...s, started_at: s.started_at || new Date().toISOString(), finished_at: null });
+  renderWorkoutBar(day);
+}
+function finishWorkout(day) {
+  const s = todaySession(day, true), now = new Date().toISOString();
+  const first = S.set_logs.filter(l => l.session_id === s.id).map(l => l.created_at || l.updated_at).filter(Boolean).sort()[0];
+  const done = { ...s, started_at: s.started_at || first || now, finished_at: now };
+  upsertLocal('sessions', done); saveNow();
+  clearInterval(timerInt); clearTimeout(timerHide); $('timer').hidden = true;
+  render(); showSummary(day, done);
+}
+function summarize(day, s) {
+  const exs = exOf(day.id), mine = l => l.session_id === s.id && hasData(l);
+  const todayLogs = S.set_logs.filter(mine);
+  const prevS = S.sessions.filter(x => x.day_id === day.id && x.id !== s.id && x.performed_on <= s.performed_on && S.set_logs.some(l => l.session_id === x.id && hasData(l)))
+    .sort((a, b) => a.performed_on < b.performed_on ? 1 : a.performed_on > b.performed_on ? -1 : String(b.created_at).localeCompare(String(a.created_at)))[0];
+  const prevLogs = prevS ? S.set_logs.filter(l => l.session_id === prevS.id && hasData(l)) : [];
+  const items = [];
+  let shareT = 0, shareP = 0;
+  for (const e of exs) {
+    const match = l => l.exercise_id === e.id || norm(l.exercise_name) === norm(e.name);
+    const T = todayLogs.filter(match), P = prevLogs.filter(match);
+    if (!T.length || !P.length) continue;
+    const ws = L => L.map(l => l.weight).filter(w => w != null).map(Number);
+    const tw = ws(T).length ? Math.max(...ws(T)) : null, pw = ws(P).length ? Math.max(...ws(P)) : null;
+    const reps = L => L.reduce((t, l) => t + (Number(l.reps) || 0), 0), tr = reps(T), pr = reps(P);
+    const tv = volume(T), pv = volume(P), lines = [];
+    shareT += tv; shareP += pv;
+    let pb = false;
+    if (tw != null && pw != null && tw > pw) {
+      lines.push(`Heaviest set ${fmtNum(tw)} lb, up from ${fmtNum(pw)} lb`);
+      const older = ws(S.set_logs.filter(l => l.session_id !== s.id && hasData(l) && match(l)));
+      pb = !older.length || tw > Math.max(...older);
+    }
+    if (pr > 0 && tr > pr) lines.push(`${tr} total reps, up from ${pr}`);
+    if (!lines.length && pv > 0 && tv > pv) lines.push(`${fmtNum(tv)} lb moved, up from ${fmtNum(pv)} lb`);
+    if (lines.length) items.push({ name: e.name, lines, pb });
+  }
+  const start = s.started_at ? Date.parse(s.started_at) : null, end = s.finished_at ? Date.parse(s.finished_at) : Date.now();
+  return { prevS, items, sets: todayLogs.length, vol: volume(todayLogs), shareT, shareP, dur: start ? end - start : null };
+}
+function showSummary(day, s) {
+  const r = summarize(day, s);
+  let acc = '';
+  if (r.prevS) {
+    const pct = r.shareP > 0 ? Math.round((r.shareT / r.shareP - 1) * 100) : 0;
+    const overall = pct >= 1 ? `<li><b>Overall</b><span>${pct}% more weight moved on the exercises you also did last time</span></li>` : '';
+    acc = `<h3>Accomplishments</h3><p class="meta">Compared with ${esc(fmtDate(r.prevS.performed_on))}</p>`
+      + ((r.items.length || overall) ? `<ul class="acc">${r.items.map(i => `<li><b>${esc(i.name)}${i.pb ? '<span class="pb">New personal best</span>' : ''}</b>${i.lines.map(t => `<span>${esc(t)}</span>`).join('')}</li>`).join('')}${overall}</ul>`
+        : '<p class="hint">No new highs this time. Showing up and getting the work in still counts.</p>');
+  }
+  $('sbody').innerHTML = `<h2>Workout complete</h2><p class="meta">${esc(day.name)} · ${esc(fmtDate(s.performed_on))}</p>
+<div class="stats"><div class="stat"><b>${r.dur != null ? esc(fmtDur(r.dur)) : 'n/a'}</b>time</div><div class="stat"><b>${r.sets}</b>sets</div><div class="stat"><b>${esc(fmtNum(r.vol))}</b>lb moved</div></div>${acc}`;
+  $('sum').hidden = false; $('sclose').focus();
+}
+function renderWorkoutBar(day) {
+  const w = $('wbar');
+  if (!day || editing || tab === 'history') { w.hidden = true; w.innerHTML = ''; return; }
+  const s = todaySession(day, false);
+  const left = !s || !s.started_at ? '<button type="button" class="wbtn" data-act="start">Start workout</button>'
+    : s.finished_at ? `<span class="live done">Finished · ${esc(fmtDur(Date.parse(s.finished_at) - Date.parse(s.started_at)))}</span>`
+    : `<span class="live" id="wel" data-start="${esc(s.started_at)}">${esc(clock(Date.now() - Date.parse(s.started_at)))}</span>`;
+  w.innerHTML = left + '<button type="button" class="wbtn alt" data-act="rest90">90s rest</button>';
+  w.hidden = false;
+}
+setInterval(() => { const el = $('wel'); if (el) el.textContent = clock(Date.now() - Date.parse(el.dataset.start)); }, 1000);
+
 /* ---------- rendering ---------- */
 function soon() { const a = document.activeElement; if (a && a.matches && a.matches('input,textarea')) { dirty = true; return; } render(); }
 function render() {
@@ -159,6 +234,7 @@ function render() {
     + (editing ? '<button type="button" data-act="addday">+ Day</button>' : (ds.length ? `<button type="button" data-tab="history" aria-current="${tab === 'history'}">History</button>` : ''));
   $('edit').hidden = false;
   $('bar').hidden = true;
+  renderWorkoutBar(tab === 'history' ? null : curDay());
   if (tab === 'history') return renderHistory();
   const day = curDay();
   if (!day) {
@@ -211,7 +287,9 @@ function card(day, e) {
 function renderDay(day) {
   $('title').textContent = day.name || 'Untitled';
   progress(day);
-  main.innerHTML = exOf(day.id).map(e => card(day, e)).join('') || '<p class="empty">No exercises yet. Tap Edit to add some.</p>';
+  const s = todaySession(day, false), ex = exOf(day.id);
+  main.innerHTML = (ex.map(e => card(day, e)).join('') || '<p class="empty">No exercises yet. Tap Edit to add some.</p>')
+    + (ex.length ? `<div class="acts">${s && s.finished_at ? '<button type="button" class="btn pri wide" data-act="summary">View accomplishments</button>' : '<button type="button" class="btn pri wide" data-act="finish">Finish workout</button>'}</div>` : '');
 }
 function renderEdit(day) {
   $('title').textContent = 'Edit ' + (day.name || 'day');
@@ -238,7 +316,8 @@ function renderHistory() {
     for (const l of S.set_logs) if (l.session_id === s.id && hasData(l)) { const k = l.exercise_id || 'n:' + norm(l.exercise_name); if (!groups.has(k)) groups.set(k, { name: l.exercise_name, id: l.exercise_id, sets: [] }); groups.get(k).sets.push(l); }
     for (const n of S.exercise_notes) if (n.session_id === s.id && hasNote(n)) { const k = n.exercise_id || 'n:' + norm(n.exercise_name); if (!groups.has(k)) groups.set(k, { name: n.exercise_name, id: n.exercise_id, sets: [] }); groups.get(k).note = n.note.trim(); }
     const items = [...groups.values()].sort((a, b) => { const x = order.indexOf(a.id), y = order.indexOf(b.id); return (x < 0 ? 99 : x) - (y < 0 ? 99 : y); });
-    return `<section class="ex"><p class="meta">${esc(fmtDate(s.performed_on))}</p><h2>${esc(s.day_name || 'Workout')}</h2>`
+    const dur = s.started_at && s.finished_at ? ' · ' + fmtDur(Date.parse(s.finished_at) - Date.parse(s.started_at)) : '';
+    return `<section class="ex"><p class="meta">${esc(fmtDate(s.performed_on) + dur)}</p><h2>${esc(s.day_name || 'Workout')}</h2>`
       + items.map(g => `<p class="hl"><b>${esc(g.name)}</b>${g.sets.sort((a, b) => a.set_number - b.set_number).map(x => esc(setTxt(x))).join(' · ')}${g.note ? `<span class="hnote">“${esc(g.note)}”</span>` : ''}</p>`).join('')
       + `<div class="acts"><button type="button" class="btn warn" data-act="delsess" data-id="${esc(s.id)}">Delete</button></div></section>`;
   }).join('') + `<div class="acts"><button type="button" class="btn link" data-act="signout">Sign out${user && user.email ? ' (' + esc(user.email) + ')' : ''}</button></div>`;
@@ -247,7 +326,7 @@ function renderHistory() {
 /* ---------- sign in ---------- */
 function renderAuth(msg, isErr) {
   ready = false; editing = false;
-  $('edit').hidden = true; $('tabs').innerHTML = ''; $('bar').hidden = true;
+  $('edit').hidden = true; $('tabs').innerHTML = ''; $('bar').hidden = true; $('wbar').hidden = true;
   $('title').textContent = 'Sign in';
   $('sub').textContent = 'Your workouts are saved to your own private account.';
   main.innerHTML = `<form id="authf" class="ex ed" novalidate>
@@ -308,6 +387,10 @@ document.addEventListener('click', ev => {
   if (a === 'addday') { const d = { id: uuid(), user_id: user.id, name: 'Day ' + (S.days.length + 1), position: Math.max(0, ...S.days.map(x => x.position || 0)) + 1 }; upsertLocal('days', d); tab = d.id; render(); return; }
   if (a === 'delsess') { if (!arm(b, 'Tap again to delete')) return; const id = b.dataset.id; S.set_logs = S.set_logs.filter(l => l.session_id !== id); S.exercise_notes = S.exercise_notes.filter(n => n.session_id !== id); deleteLocal('sessions', id); render(); return; }
   if (!day) return;
+  if (a === 'start') { startWorkout(day); return; }
+  if (a === 'rest90') { startTimer(90); return; }
+  if (a === 'finish') { finishWorkout(day); return; }
+  if (a === 'summary') { const s = todaySession(day, false); if (s) showSummary(day, s); return; }
   if (a === 'tick') {
     const row = b.closest('.set'), ex = S.exercises.find(x => x.id === row.dataset.ex); if (!ex) return;
     const n = +row.dataset.n, [wi, ri] = row.querySelectorAll('input'), s = todaySession(day, false), cur = s && logFor(s.id, ex.id, n);
@@ -341,10 +424,13 @@ function setEdit(on) {
   render(); window.scrollTo(0, 0);
 }
 $('edit').addEventListener('click', () => { if (ready) setEdit(!editing); });
+function closeSum() { $('sum').hidden = true; }
+$('sclose').addEventListener('click', closeSum);
+$('sum').addEventListener('click', e => { if (e.target === $('sum')) closeSum(); });
 function closeModal() { $('mbody').innerHTML = ''; $('modal').hidden = true; }
 $('mclose').addEventListener('click', closeModal);
 $('modal').addEventListener('click', e => { if (e.target === $('modal')) closeModal(); });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('modal').hidden) closeModal(); });
+document.addEventListener('keydown', e => { if (e.key !== 'Escape') return; if (!$('modal').hidden) closeModal(); if (!$('sum').hidden) closeSum(); });
 document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState !== 'visible' || !user || !ready) return;
   flush();
@@ -355,11 +441,20 @@ document.addEventListener('visibilitychange', async () => {
 window.addEventListener('online', () => flush());
 
 /* ---------- rest timer ---------- */
-let timerEnd = 0, timerInt = 0, timerHide = 0;
-function startTimer(sec) { sec = parseInt(sec, 10) || 0; if (!sec) return; timerEnd = Date.now() + sec * 1000; clearTimeout(timerHide); $('timer').hidden = false; $('timer').classList.remove('go'); clearInterval(timerInt); tick(); timerInt = setInterval(tick, 250); }
+let timerEnd = 0, timerInt = 0, timerHide = 0, actx = null;
+function unlockAudio() { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch { actx = null; } }
+function beep() {
+  if (!actx) return;
+  try { const t = actx.currentTime; [0, 0.25, 0.5].forEach(o => { const g = actx.createGain(), os = actx.createOscillator(); os.frequency.value = 880; os.connect(g); g.connect(actx.destination); g.gain.setValueAtTime(0.0001, t + o); g.gain.exponentialRampToValueAtTime(0.35, t + o + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + o + 0.18); os.start(t + o); os.stop(t + o + 0.2); }); } catch { /* no sound available */ }
+}
+function startTimer(sec) { sec = parseInt(sec, 10) || 0; if (!sec) return; unlockAudio(); timerEnd = Date.now() + sec * 1000; clearTimeout(timerHide); $('timer').hidden = false; $('timer').classList.remove('go'); clearInterval(timerInt); tick(); timerInt = setInterval(tick, 250); }
 function tick() {
   const left = Math.ceil((timerEnd - Date.now()) / 1000);
-  if (left <= 0) { clearInterval(timerInt); $('tl').textContent = 'Rest done'; $('tt').textContent = 'Go'; $('timer').classList.add('go'); timerHide = setTimeout(() => { $('timer').hidden = true; }, 8000); return; }
+  if (left <= 0) {
+    clearInterval(timerInt); $('tl').textContent = 'Rest is up'; $('tt').textContent = 'Next set'; $('timer').classList.add('go');
+    beep(); try { navigator.vibrate && navigator.vibrate([250, 120, 250]); } catch { /* not supported */ }
+    timerHide = setTimeout(() => { $('timer').hidden = true; }, 10000); return;
+  }
   $('tl').textContent = 'Rest'; $('tt').textContent = Math.floor(left / 60) + ':' + pad(left % 60);
 }
 $('tplus').addEventListener('click', () => startTimer(Math.ceil(Math.max(0, timerEnd - Date.now()) / 1000) + 15));

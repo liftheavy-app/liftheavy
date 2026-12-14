@@ -1,6 +1,6 @@
 // Network first, saved copy when offline, so the app opens at the gym even with no signal.
-const CACHE = 'liftheavy-v2';
-const SHELL = ['./', './index.html', './styles.css', './app.js', './config.js', './manifest.webmanifest', './icons/icon-192.png'];
+const CACHE = 'liftheavy-v3';
+const SHELL = ['./', './index.html', './styles.css?v=3', './app.js?v=3', './config.js', './manifest.webmanifest', './icons/icon-192.png'];
 const CDN_HOSTS = ['cdn.jsdelivr.net', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 
 self.addEventListener('install', e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {})); });

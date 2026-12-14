@@ -7,7 +7,8 @@ A personal workout tracker that installs on your phone like an app. Plan your tr
 - Daily notes on each exercise, saved with that day's sets
 - Per-exercise history, personal best and a full workout history
 - YouTube form videos with thumbnails, playing inside the app
-- Rest timer that starts when you tick off a set
+- Start and finish a workout, with a summary and accomplishments vs last time
+- Rest timer that starts when you tick off a set, plus a 90s rest button
 - Keeps working offline at the gym and syncs when you're back online
 
 Built as a plain HTML, CSS and JavaScript app (no build step), hosted on GitHub Pages, with [Supabase](https://supabase.com) for sign-in and storage.

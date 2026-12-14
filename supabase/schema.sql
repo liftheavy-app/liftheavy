@@ -31,8 +31,12 @@ create table if not exists public.sessions (
   day_id uuid references public.days (id) on delete set null,
   day_name text not null default '',
   performed_on date not null default current_date,
+  started_at timestamptz,
+  finished_at timestamptz,
   created_at timestamptz not null default now()
 );
+alter table public.sessions add column if not exists started_at timestamptz;
+alter table public.sessions add column if not exists finished_at timestamptz;
 
 create table if not exists public.set_logs (
   id uuid primary key default gen_random_uuid(),
