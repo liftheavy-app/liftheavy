@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>LiftHeavy</title>
+<meta name="description" content="A personal workout tracker: plan training days, log every set, and see your history.">
+<meta name="theme-color" content="#2b44ff">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="LiftHeavy">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div class="band"><div class="wrap">
+  <header class="hdr"><span class="brand">LiftHeavy</span><span id="st" class="st" aria-live="polite"></span><button id="edit" class="ghost" aria-pressed="false" hidden>Edit</button></header>
+  <nav id="tabs" class="tabs" aria-label="Workout days"></nav>
+  <h1 id="title">Loading…</h1>
+  <p id="sub" class="sub"></p>
+  <div id="bar" class="bar" hidden><i id="bari"></i></div>
+</div></div>
+
+<main class="wrap" id="main"></main>
+
+<div id="timer" hidden><div class="in"><span id="tl">Rest</span><span id="tt">1:30</span><button id="tplus" type="button">+15s</button><button id="tskip" type="button">Skip</button></div></div>
+
+<div id="modal" class="modal" hidden role="dialog" aria-modal="true" aria-label="Form video">
+  <div class="mbox"><div id="mbody"></div><div class="macts"><a id="mlink" class="chip" target="_blank" rel="noopener" href="#">Open in YouTube ↗</a><button id="mclose" class="chip" type="button">Close</button></div></div>
+</div>
+
+<noscript><p class="wrap">LiftHeavy needs JavaScript turned on.</p></noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>
