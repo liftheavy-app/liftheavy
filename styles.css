@@ -43,6 +43,10 @@ main{padding-top:18px;padding-bottom:calc(130px + env(safe-area-inset-bottom))}
 .hist p{margin:0;padding:6px 0;border-top:1px solid var(--line);display:flex;flex-wrap:wrap;gap:4px 12px}
 .hist p:first-child{border-top:0}
 .hist b{min-width:7.5em}
+.hnote{display:block;flex-basis:100%;font-style:italic;color:var(--mute)}
+.lnote{font-size:14px;margin:6px 0 0;color:var(--mute)}
+.dn{display:block;margin-top:12px;font-size:13px;color:var(--mute)}
+.dn textarea{display:block;width:100%;min-height:64px;margin-top:4px;border:1px solid var(--line);border-radius:10px;background:var(--field);padding:8px 10px;font-size:16px;color:var(--ink);resize:vertical}
 
 /* set rows */
 .sets{margin-top:12px;display:grid;gap:8px}

@@ -25,7 +25,7 @@ const status = t => { $('st').textContent = t; clearTimeout(stT); if (t === 'Sav
 /* ---------- state ---------- */
 let sb = null, user = null, ready = false, editing = false, dirty = false;
 let tab = ls.get('lh-tab');
-const S = { days: [], exercises: [], sessions: [], set_logs: [] };
+const S = { days: [], exercises: [], sessions: [], set_logs: [], exercise_notes: [] };
 const openHist = {};
 const dayList = () => [...S.days].sort((a, b) => (a.position - b.position) || String(a.created_at).localeCompare(String(b.created_at)));
 const exOf = dayId => S.exercises.filter(e => e.day_id === dayId).sort((a, b) => a.position - b.position);
@@ -33,7 +33,7 @@ const curDay = () => { const ds = dayList(); return ds.find(d => d.id === tab) |
 const put = (arr, row) => { const i = arr.findIndex(x => x.id === row.id); if (i < 0) arr.push(row); else arr[i] = row; };
 
 /* ---------- outbox: every change is queued locally, then synced ---------- */
-const ORDER = ['days', 'exercises', 'sessions', 'set_logs'];
+const ORDER = ['days', 'exercises', 'sessions', 'set_logs', 'exercise_notes'];
 let outbox = {}, flushing = false, flushT = 0, cacheT = 0;
 const obKey = () => 'lh-outbox-' + user.id;
 const cacheKey = () => 'lh-cache-' + user.id;
@@ -91,13 +91,14 @@ async function fetchAll(t, col) {
 function applyOutbox() { for (const v of Object.values(outbox)) { if (v.op === 'up') put(S[v.t], v.data); else S[v.t] = S[v.t].filter(x => x.id !== v.data); } }
 async function load() {
   try {
-    const [d, e, s, l] = await Promise.all([fetchAll('days', 'position'), fetchAll('exercises', 'position'), fetchAll('sessions', 'performed_on'), fetchAll('set_logs', 'created_at')]);
-    S.days = d; S.exercises = e; S.sessions = s; S.set_logs = l;
+    const [d, e, s, l, n] = await Promise.all([fetchAll('days', 'position'), fetchAll('exercises', 'position'), fetchAll('sessions', 'performed_on'), fetchAll('set_logs', 'created_at'), fetchAll('exercise_notes', 'created_at').catch(() => null)]);
+    S.days = d; S.exercises = e; S.sessions = s; S.set_logs = l; S.exercise_notes = n || S.exercise_notes || [];
     ls.set(cacheKey(), JSON.stringify(S));
   } catch (err) {
     const c = ls.get(cacheKey());
     if (!c) throw err;
     Object.assign(S, JSON.parse(c));
+    S.exercise_notes = S.exercise_notes || [];
     status('Offline, showing your saved copy');
   }
   applyOutbox();
@@ -119,6 +120,13 @@ function setEntry(day, ex, n, patch) {
   upsertLocal('set_logs', row);
   return row;
 }
+const noteFor = (sid, exId) => S.exercise_notes.find(n => n.session_id === sid && n.exercise_id === exId);
+function setNote(day, ex, text) {
+  const s = todaySession(day, true);
+  const cur = noteFor(s.id, ex.id) || { id: uuid(), user_id: user.id, session_id: s.id, exercise_id: ex.id, exercise_name: ex.name, note: '' };
+  upsertLocal('exercise_notes', { ...cur, note: text, exercise_name: ex.name, updated_at: new Date().toISOString() });
+}
+const hasNote = n => String(n.note || '').trim() !== '';
 const hasData = l => l.weight != null || l.reps != null;
 function pastFor(ex, skipSid) {
   const sess = new Map(S.sessions.map(s => [s.id, s])), by = new Map();
@@ -128,6 +136,13 @@ function pastFor(ex, skipSid) {
     const s = sess.get(l.session_id); if (!s) continue;
     if (!by.has(s.id)) by.set(s.id, { date: s.performed_on, at: s.created_at || '', sets: [] });
     by.get(s.id).sets.push(l);
+  }
+  for (const n of S.exercise_notes) {
+    if (n.session_id === skipSid || !hasNote(n)) continue;
+    if (!(n.exercise_id === ex.id || norm(n.exercise_name) === norm(ex.name))) continue;
+    const s = sess.get(n.session_id); if (!s) continue;
+    if (!by.has(s.id)) by.set(s.id, { date: s.performed_on, at: s.created_at || '', sets: [] });
+    by.get(s.id).note = n.note.trim();
   }
   return [...by.values()].map(p => (p.sets.sort((a, b) => a.set_number - b.set_number), p))
     .sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : String(b.at).localeCompare(String(a.at)));
@@ -168,7 +183,8 @@ function thumb(e) {
   return `<div class="th" aria-hidden="true">${esc(initials(e.name))}</div>`;
 }
 function card(day, e) {
-  const s = todaySession(day, false), past = pastFor(e, s && s.id), prev = past[0];
+  const s = todaySession(day, false), past = pastFor(e, s && s.id), prev = past.find(p => p.sets.length), lastNote = past.find(p => p.note);
+  const todayNote = (s && noteFor(s.id, e.id) || {}).note || '';
   let best = null; for (const p of past) for (const x of p.sets) if (x.weight != null && (best === null || x.weight > best)) best = x.weight;
   const L = s ? logsOf(s.id, e.id) : [];
   const n = Math.max(e.sets || 0, ...L.map(l => l.set_number), 1);
@@ -183,12 +199,14 @@ function card(day, e) {
   }
   const hist = past.length ? `<button type="button" class="chip" data-act="hist" aria-expanded="${!!openHist[e.id]}">${openHist[e.id] ? 'Hide history' : 'History (' + past.length + ')'}</button>` : '';
   const vid = /^https:\/\//i.test(e.video_url || '') && !ytId(e.video_url) ? `<a class="chip" href="${esc(e.video_url)}" target="_blank" rel="noopener">Form video ↗</a>` : '';
-  const histList = openHist[e.id] && past.length ? `<div class="hist">${past.slice(0, 30).map(p => `<p><b>${esc(fmtDate(p.date))}</b><span>${p.sets.map(x => esc(setTxt(x))).join(' · ')}</span></p>`).join('')}</div>` : '';
+  const histList = openHist[e.id] && past.length ? `<div class="hist">${past.slice(0, 30).map(p => `<p><b>${esc(fmtDate(p.date))}</b><span>${p.sets.map(x => esc(setTxt(x))).join(' · ')}</span>${p.note ? `<span class="hnote">“${esc(p.note)}”</span>` : ''}</p>`).join('')}</div>` : '';
   return `<section class="ex" data-card="${esc(e.id)}"><div class="top">${thumb(e)}<div><h2>${esc(e.name)}</h2><p class="meta">${esc(e.sets)} sets × ${esc(e.reps)}${e.rest_seconds ? ' · ' + esc(e.rest_seconds) + 's rest' : ''}${e.target_weight ? ' · ' + esc(e.target_weight) + ' lb' : ''}</p></div></div>`
     + (e.note ? `<p class="note">${esc(e.note)}</p>` : '')
     + (prev ? `<p class="last">Last time (${esc(fmtDate(prev.date))}): <b>${prev.sets.map(x => esc(setTxt(x))).join(' · ')}</b>${best !== null ? ' · Best ' + esc(best) + ' lb' : ''}</p>` : '')
+    + (lastNote ? `<p class="lnote">Last note (${esc(fmtDate(lastNote.date))}): “${esc(lastNote.note)}”</p>` : '')
     + ((vid || hist) ? `<div class="links">${vid}${hist}</div>` : '') + histList
-    + `<div class="sets">${rows}</div><button type="button" class="addset" data-act="addset" data-ex="${esc(e.id)}">+ Add set</button></section>`;
+    + `<div class="sets">${rows}</div><button type="button" class="addset" data-act="addset" data-ex="${esc(e.id)}">+ Add set</button>`
+    + `<label class="dn">Notes for today<textarea data-f="dnote" data-ex="${esc(e.id)}" rows="2" placeholder="How it felt, seat settings, form cues…">${esc(todayNote)}</textarea></label></section>`;
 }
 function renderDay(day) {
   $('title').textContent = day.name || 'Untitled';
@@ -212,15 +230,16 @@ function renderEdit(day) {
 }
 function renderHistory() {
   $('title').textContent = 'History';
-  const list = S.sessions.filter(s => S.set_logs.some(l => l.session_id === s.id && hasData(l)))
+  const list = S.sessions.filter(s => S.set_logs.some(l => l.session_id === s.id && hasData(l)) || S.exercise_notes.some(n => n.session_id === s.id && hasNote(n)))
     .sort((a, b) => a.performed_on < b.performed_on ? 1 : a.performed_on > b.performed_on ? -1 : String(b.created_at).localeCompare(String(a.created_at)));
   $('sub').textContent = list.length ? `${list.length} workout${list.length > 1 ? 's' : ''} logged` : 'Your logged workouts will show up here.';
   main.innerHTML = list.map(s => {
     const order = exOf(s.day_id).map(e => e.id), groups = new Map();
     for (const l of S.set_logs) if (l.session_id === s.id && hasData(l)) { const k = l.exercise_id || 'n:' + norm(l.exercise_name); if (!groups.has(k)) groups.set(k, { name: l.exercise_name, id: l.exercise_id, sets: [] }); groups.get(k).sets.push(l); }
+    for (const n of S.exercise_notes) if (n.session_id === s.id && hasNote(n)) { const k = n.exercise_id || 'n:' + norm(n.exercise_name); if (!groups.has(k)) groups.set(k, { name: n.exercise_name, id: n.exercise_id, sets: [] }); groups.get(k).note = n.note.trim(); }
     const items = [...groups.values()].sort((a, b) => { const x = order.indexOf(a.id), y = order.indexOf(b.id); return (x < 0 ? 99 : x) - (y < 0 ? 99 : y); });
     return `<section class="ex"><p class="meta">${esc(fmtDate(s.performed_on))}</p><h2>${esc(s.day_name || 'Workout')}</h2>`
-      + items.map(g => `<p class="hl"><b>${esc(g.name)}</b>${g.sets.sort((a, b) => a.set_number - b.set_number).map(x => esc(setTxt(x))).join(' · ')}</p>`).join('')
+      + items.map(g => `<p class="hl"><b>${esc(g.name)}</b>${g.sets.sort((a, b) => a.set_number - b.set_number).map(x => esc(setTxt(x))).join(' · ')}${g.note ? `<span class="hnote">“${esc(g.note)}”</span>` : ''}</p>`).join('')
       + `<div class="acts"><button type="button" class="btn warn" data-act="delsess" data-id="${esc(s.id)}">Delete</button></div></section>`;
   }).join('') + `<div class="acts"><button type="button" class="btn link" data-act="signout">Sign out${user && user.email ? ' (' + esc(user.email) + ')' : ''}</button></div>`;
 }
@@ -257,6 +276,7 @@ main.addEventListener('input', ev => {
   const t = ev.target, day = curDay();
   if (!ready || !day) return;
   if (!editing) {
+    if (t.dataset.f === 'dnote') { const ex = S.exercises.find(x => x.id === t.dataset.ex); if (ex) setNote(day, ex, t.value); return; }
     const row = t.closest('.set'); if (!row || !t.dataset.f) return;
     const ex = S.exercises.find(x => x.id === row.dataset.ex); if (!ex) return;
     const v = num(t.value);
@@ -286,7 +306,7 @@ document.addEventListener('click', ev => {
   const day = curDay();
   if (a === 'save') { setEdit(false); return; }
   if (a === 'addday') { const d = { id: uuid(), user_id: user.id, name: 'Day ' + (S.days.length + 1), position: Math.max(0, ...S.days.map(x => x.position || 0)) + 1 }; upsertLocal('days', d); tab = d.id; render(); return; }
-  if (a === 'delsess') { if (!arm(b, 'Tap again to delete')) return; const id = b.dataset.id; S.set_logs = S.set_logs.filter(l => l.session_id !== id); deleteLocal('sessions', id); render(); return; }
+  if (a === 'delsess') { if (!arm(b, 'Tap again to delete')) return; const id = b.dataset.id; S.set_logs = S.set_logs.filter(l => l.session_id !== id); S.exercise_notes = S.exercise_notes.filter(n => n.session_id !== id); deleteLocal('sessions', id); render(); return; }
   if (!day) return;
   if (a === 'tick') {
     const row = b.closest('.set'), ex = S.exercises.find(x => x.id === row.dataset.ex); if (!ex) return;

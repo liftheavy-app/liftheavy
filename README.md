@@ -4,6 +4,7 @@ A personal workout tracker that installs on your phone like an app. Plan your tr
 
 - Training days with exercises, target sets, reps, rest and weight
 - Logs every set and suggests last session's numbers next time
+- Daily notes on each exercise, saved with that day's sets
 - Per-exercise history, personal best and a full workout history
 - YouTube form videos with thumbnails, playing inside the app
 - Rest timer that starts when you tick off a set
