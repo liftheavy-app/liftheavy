@@ -106,9 +106,10 @@ async function load() {
 }
 
 /* ---------- workout data helpers ---------- */
+// The active session is today's unfinished one. Once finished, the day starts fresh.
 function todaySession(day, create) {
-  let s = S.sessions.find(x => x.day_id === day.id && x.performed_on === today());
-  if (!s && create) { s = { id: uuid(), user_id: user.id, day_id: day.id, day_name: day.name, performed_on: today(), started_at: null, finished_at: null }; upsertLocal('sessions', s); }
+  let s = S.sessions.find(x => x.day_id === day.id && x.performed_on === today() && !x.finished_at);
+  if (!s && create) { s = { id: uuid(), user_id: user.id, day_id: day.id, day_name: day.name, performed_on: today(), started_at: null, finished_at: null, created_at: new Date().toISOString() }; upsertLocal('sessions', s); }
   return s;
 }
 const logsOf = (sid, exId) => S.set_logs.filter(l => l.session_id === sid && l.exercise_id === exId);
@@ -148,7 +149,7 @@ function pastFor(ex, skipSid) {
   return [...by.values()].map(p => (p.sets.sort((a, b) => a.set_number - b.set_number), p))
     .sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : String(b.at).localeCompare(String(a.at)));
 }
-const setTxt = l => l.weight == null ? `${l.reps} reps` : `${l.weight}×${l.reps ?? '?'}`;
+const setTxt = l => l.weight == null ? `${l.reps} reps` : `${l.reps ?? '?'} × ${l.weight} lb`;
 
 /* ---------- workout start, finish and accomplishments ---------- */
 const fmtNum = n => Number(n).toLocaleString(undefined, { maximumFractionDigits: 1 });
@@ -157,11 +158,12 @@ const clock = ms => { const t = Math.max(0, Math.floor(ms / 1000)), h = Math.flo
 const volume = L => L.reduce((t, l) => t + (Number(l.weight) || 0) * (Number(l.reps) || 0), 0);
 function startWorkout(day) {
   const s = todaySession(day, true);
-  if (!s.started_at || s.finished_at) upsertLocal('sessions', { ...s, started_at: s.started_at || new Date().toISOString(), finished_at: null });
+  if (!s.started_at) upsertLocal('sessions', { ...s, started_at: new Date().toISOString() });
   renderWorkoutBar(day);
 }
-function finishWorkout(day) {
-  const s = todaySession(day, true), now = new Date().toISOString();
+function finishWorkout(day, b) {
+  const s = todaySession(day, false), now = new Date().toISOString();
+  if (!s || !S.set_logs.some(l => l.session_id === s.id && hasData(l))) { if (b) { b.textContent = 'Log at least one set first'; setTimeout(() => { if (b.isConnected) b.textContent = 'Finish workout'; }, 2500); } return; }
   const first = S.set_logs.filter(l => l.session_id === s.id).map(l => l.created_at || l.updated_at).filter(Boolean).sort()[0];
   const done = { ...s, started_at: s.started_at || first || now, finished_at: now };
   upsertLocal('sessions', done); saveNow();
@@ -217,7 +219,6 @@ function renderWorkoutBar(day) {
   if (!day || editing || tab === 'history') { w.hidden = true; w.innerHTML = ''; return; }
   const s = todaySession(day, false);
   const left = !s || !s.started_at ? '<button type="button" class="wbtn" data-act="start">Start workout</button>'
-    : s.finished_at ? `<span class="live done">Finished · ${esc(fmtDur(Date.parse(s.finished_at) - Date.parse(s.started_at)))}</span>`
     : `<span class="live" id="wel" data-start="${esc(s.started_at)}">${esc(clock(Date.now() - Date.parse(s.started_at)))}</span>`;
   w.innerHTML = left + '<button type="button" class="wbtn alt" data-act="rest90">90s rest</button>';
   w.hidden = false;
@@ -264,13 +265,13 @@ function card(day, e) {
   let best = null; for (const p of past) for (const x of p.sets) if (x.weight != null && (best === null || x.weight > best)) best = x.weight;
   const L = s ? logsOf(s.id, e.id) : [];
   const n = Math.max(e.sets || 0, ...L.map(l => l.set_number), 1);
-  let rows = '<div class="set hd"><span>Set</span><span>lb</span><span></span><span>Reps</span><span></span></div>';
+  let rows = '<div class="set hd"><span>Set</span><span>Reps</span><span></span><span>lb</span><span></span></div>';
   for (let i = 1; i <= n; i++) {
-    const l = s && logFor(s.id, e.id, i), p = prev && prev.sets.find(x => x.set_number === i);
+    const l = s && logFor(s.id, e.id, i), p = past.map(q => q.sets.find(x => x.set_number === i)).find(Boolean);
     const pw = p && p.weight != null ? p.weight : (e.target_weight || ''), pr = p && p.reps != null ? p.reps : (num(e.reps) ?? '');
     rows += `<div class="set${l && l.done ? ' done' : ''}" data-ex="${esc(e.id)}" data-n="${i}"><span>${i}</span>`
-      + `<input inputmode="decimal" data-f="w" value="${esc(l && l.weight != null ? l.weight : '')}" placeholder="${esc(pw)}" aria-label="Set ${i} weight">`
-      + `<span>×</span><input inputmode="numeric" data-f="r" value="${esc(l && l.reps != null ? l.reps : '')}" placeholder="${esc(pr)}" aria-label="Set ${i} reps">`
+      + `<input inputmode="numeric" data-f="r" value="${esc(l && l.reps != null ? l.reps : '')}" placeholder="${esc(pr)}" aria-label="Set ${i} reps">`
+      + `<span>×</span><input inputmode="decimal" data-f="w" value="${esc(l && l.weight != null ? l.weight : '')}" placeholder="${esc(pw)}" aria-label="Set ${i} pounds">`
       + `<button type="button" class="ok" data-act="tick" aria-pressed="${!!(l && l.done)}" aria-label="Set ${i} done">✓</button></div>`;
   }
   const hist = past.length ? `<button type="button" class="chip" data-act="hist" aria-expanded="${!!openHist[e.id]}">${openHist[e.id] ? 'Hide history' : 'History (' + past.length + ')'}</button>` : '';
@@ -289,13 +290,15 @@ function renderDay(day) {
   progress(day);
   const s = todaySession(day, false), ex = exOf(day.id);
   main.innerHTML = (ex.map(e => card(day, e)).join('') || '<p class="empty">No exercises yet. Tap Edit to add some.</p>')
-    + (ex.length ? `<div class="acts">${s && s.finished_at ? '<button type="button" class="btn pri wide" data-act="summary">View accomplishments</button>' : '<button type="button" class="btn pri wide" data-act="finish">Finish workout</button>'}</div>` : '');
+    + (ex.length ? '<div class="acts"><button type="button" class="btn pri wide" data-act="finish">Finish workout</button></div>' : '');
 }
 function renderEdit(day) {
   $('title').textContent = 'Edit ' + (day.name || 'day');
   $('sub').textContent = 'Changes save as you type.';
   const ex = exOf(day.id);
-  main.innerHTML = `<div class="ex ed"><label>Day name<input class="nm" data-day="name" value="${esc(day.name)}"></label></div>`
+  const ds = dayList(), di = ds.findIndex(d => d.id === day.id);
+  main.innerHTML = `<div class="ex ed"><label>Day name<input class="nm" data-day="name" value="${esc(day.name)}"></label>`
+    + (ds.length > 1 ? `<div class="acts">${di > 0 ? '<button type="button" class="btn" data-act="dayl">Move tab left</button>' : ''}${di < ds.length - 1 ? '<button type="button" class="btn" data-act="dayr">Move tab right</button>' : ''}</div>` : '') + '</div>'
     + ex.map((e, i) => `<section class="ex ed" data-card="${esc(e.id)}">
 <div class="top">${thumb(e)}<label style="flex:1;margin:0">Exercise<input class="nm" data-k="name" value="${esc(e.name)}"></label></div>
 <div class="row4"><label>Sets<input data-k="sets" inputmode="numeric" value="${esc(e.sets)}"></label><label>Reps<input data-k="reps" value="${esc(e.reps)}"></label><label>Rest (s)<input data-k="rest_seconds" inputmode="numeric" value="${esc(e.rest_seconds)}"></label><label>Weight (lb)<input data-k="target_weight" inputmode="decimal" value="${esc(e.target_weight)}"></label></div>
@@ -319,7 +322,7 @@ function renderHistory() {
     const dur = s.started_at && s.finished_at ? ' · ' + fmtDur(Date.parse(s.finished_at) - Date.parse(s.started_at)) : '';
     return `<section class="ex"><p class="meta">${esc(fmtDate(s.performed_on) + dur)}</p><h2>${esc(s.day_name || 'Workout')}</h2>`
       + items.map(g => `<p class="hl"><b>${esc(g.name)}</b>${g.sets.sort((a, b) => a.set_number - b.set_number).map(x => esc(setTxt(x))).join(' · ')}${g.note ? `<span class="hnote">“${esc(g.note)}”</span>` : ''}</p>`).join('')
-      + `<div class="acts"><button type="button" class="btn warn" data-act="delsess" data-id="${esc(s.id)}">Delete</button></div></section>`;
+      + `<div class="acts"><button type="button" class="btn" data-act="sumsess" data-id="${esc(s.id)}">Summary</button><button type="button" class="btn warn" data-act="delsess" data-id="${esc(s.id)}">Delete</button></div></section>`;
   }).join('') + `<div class="acts"><button type="button" class="btn link" data-act="signout">Sign out${user && user.email ? ' (' + esc(user.email) + ')' : ''}</button></div>`;
 }
 
@@ -385,15 +388,15 @@ document.addEventListener('click', ev => {
   const day = curDay();
   if (a === 'save') { setEdit(false); return; }
   if (a === 'addday') { const d = { id: uuid(), user_id: user.id, name: 'Day ' + (S.days.length + 1), position: Math.max(0, ...S.days.map(x => x.position || 0)) + 1 }; upsertLocal('days', d); tab = d.id; render(); return; }
+  if (a === 'sumsess') { const s = S.sessions.find(x => x.id === b.dataset.id); if (s) showSummary(S.days.find(d => d.id === s.day_id) || { id: s.day_id, name: s.day_name || 'Workout' }, s); return; }
   if (a === 'delsess') { if (!arm(b, 'Tap again to delete')) return; const id = b.dataset.id; S.set_logs = S.set_logs.filter(l => l.session_id !== id); S.exercise_notes = S.exercise_notes.filter(n => n.session_id !== id); deleteLocal('sessions', id); render(); return; }
   if (!day) return;
   if (a === 'start') { startWorkout(day); return; }
   if (a === 'rest90') { startTimer(90); return; }
-  if (a === 'finish') { finishWorkout(day); return; }
-  if (a === 'summary') { const s = todaySession(day, false); if (s) showSummary(day, s); return; }
+  if (a === 'finish') { finishWorkout(day, b); return; }
   if (a === 'tick') {
     const row = b.closest('.set'), ex = S.exercises.find(x => x.id === row.dataset.ex); if (!ex) return;
-    const n = +row.dataset.n, [wi, ri] = row.querySelectorAll('input'), s = todaySession(day, false), cur = s && logFor(s.id, ex.id, n);
+    const n = +row.dataset.n, wi = row.querySelector('[data-f=w]'), ri = row.querySelector('[data-f=r]'), s = todaySession(day, false), cur = s && logFor(s.id, ex.id, n);
     const done = !(cur && cur.done), patch = { done };
     if (done) {
       if (!wi.value.trim() && wi.placeholder !== '') { wi.value = wi.placeholder; patch.weight = num(wi.placeholder); }
@@ -406,6 +409,13 @@ document.addEventListener('click', ev => {
   }
   if (a === 'addset') { const ex = S.exercises.find(x => x.id === b.dataset.ex); if (!ex) return; const s = todaySession(day, false), L = s ? logsOf(s.id, ex.id) : []; setEntry(day, ex, Math.max(ex.sets || 0, ...L.map(l => l.set_number), 1) + 1, {}); render(); return; }
   if (a === 'addex') { const ex = exOf(day.id), e = exRow(null, day, Math.max(0, ...ex.map(x => x.position || 0)) + 1); upsertLocal('exercises', e); render(); const inp = main.querySelector(`[data-card="${e.id}"] [data-k="name"]`); if (inp) { inp.focus(); inp.select(); } return; }
+  if (a === 'dayl' || a === 'dayr') {
+    const ds = dayList(), i = ds.findIndex(d => d.id === day.id), j = a === 'dayl' ? i - 1 : i + 1;
+    if (i < 0 || j < 0 || j >= ds.length) return;
+    [ds[i], ds[j]] = [ds[j], ds[i]];
+    ds.forEach((d, k) => { if (d.position !== k + 1) upsertLocal('days', { ...d, position: k + 1 }); });
+    render(); return;
+  }
   if (a === 'delday') { if (!arm(b, 'Tap again to delete this day')) return; for (const e of exOf(day.id)) deleteLocal('exercises', e.id); deleteLocal('days', day.id); tab = null; render(); return; }
   const c = b.closest('[data-card]'), ex = c && S.exercises.find(x => x.id === c.dataset.card); if (!ex) return;
   if (a === 'hist') { openHist[ex.id] = !openHist[ex.id]; render(); return; }
@@ -441,10 +451,17 @@ document.addEventListener('visibilitychange', async () => {
 window.addEventListener('online', () => flush());
 
 /* ---------- rest timer ---------- */
-let timerEnd = 0, timerInt = 0, timerHide = 0, actx = null;
-function unlockAudio() { try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch { actx = null; } }
+let timerEnd = 0, timerInt = 0, timerHide = 0, actx = null, soundOn = ls.get('lh-sound') !== 'off';
+// 'ambient' asks the phone to mix the beep with your music instead of pausing it.
+function unlockAudio() {
+  if (!soundOn) return;
+  try { if (navigator.audioSession) navigator.audioSession.type = 'ambient'; } catch { /* older browsers */ }
+  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); if (actx.state === 'suspended') actx.resume(); } catch { actx = null; }
+}
+function paintSound() { $('tsound').textContent = soundOn ? 'Sound on' : 'Sound off'; $('tsound').setAttribute('aria-pressed', soundOn); }
 function beep() {
-  if (!actx) return;
+  if (!actx || !soundOn) return;
+  setTimeout(() => { try { actx.suspend(); } catch { /* ignore */ } }, 1200);
   try { const t = actx.currentTime; [0, 0.25, 0.5].forEach(o => { const g = actx.createGain(), os = actx.createOscillator(); os.frequency.value = 880; os.connect(g); g.connect(actx.destination); g.gain.setValueAtTime(0.0001, t + o); g.gain.exponentialRampToValueAtTime(0.35, t + o + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + o + 0.18); os.start(t + o); os.stop(t + o + 0.2); }); } catch { /* no sound available */ }
 }
 function startTimer(sec) { sec = parseInt(sec, 10) || 0; if (!sec) return; unlockAudio(); timerEnd = Date.now() + sec * 1000; clearTimeout(timerHide); $('timer').hidden = false; $('timer').classList.remove('go'); clearInterval(timerInt); tick(); timerInt = setInterval(tick, 250); }
@@ -458,6 +475,8 @@ function tick() {
   $('tl').textContent = 'Rest'; $('tt').textContent = Math.floor(left / 60) + ':' + pad(left % 60);
 }
 $('tplus').addEventListener('click', () => startTimer(Math.ceil(Math.max(0, timerEnd - Date.now()) / 1000) + 15));
+$('tsound').addEventListener('click', () => { soundOn = !soundOn; ls.set('lh-sound', soundOn ? 'on' : 'off'); paintSound(); if (soundOn) unlockAudio(); });
+paintSound();
 $('tskip').addEventListener('click', () => { clearInterval(timerInt); clearTimeout(timerHide); $('timer').hidden = true; });
 
 /* ---------- start ---------- */
